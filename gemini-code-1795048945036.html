@@ -1,0 +1,645 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>YouTube Video Line-by-Line Reader</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script>
+  if (window.pdfjsLib) {
+    pdfjsLib.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+  }
+</script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body, html {
+    width: 100%; height: 100%; overflow: hidden;
+    background: #090a0f; font-family: 'Georgia', serif; color: #f3f4f6;
+  }
+
+  /* Full-bleed YouTube video background */
+  #video-bg {
+    position: fixed; inset: 0; z-index: 1; pointer-events: none;
+    overflow: hidden;
+  }
+  #video-bg iframe {
+    position: absolute; top: 50%; left: 50%;
+    width: 100vw; height: 56.25vw; /* 16:9 ratio */
+    min-height: 100vh; min-width: 177.77vh;
+    transform: translate(-50%, -50%);
+    filter: brightness(0.72); /* Subtle dimming so white text stays crisp */
+  }
+
+  /* Top collapsible control bar */
+  #controls {
+    position: fixed; top: 16px; left: 50%; transform: translateX(-50%);
+    z-index: 20; display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    background: rgba(15, 18, 28, 0.72); backdrop-filter: blur(12px);
+    padding: 10px 14px; border-radius: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    font-family: system-ui, -apple-system, sans-serif; font-size: 13px;
+    transition: opacity 0.3s ease;
+  }
+  #controls.hidden { opacity: 0; pointer-events: none; }
+  input[type="text"] {
+    background: rgba(255, 255, 255, 0.1); border: 1px solid rgba(255,255,255,0.2);
+    color: #fff; padding: 6px 10px; border-radius: 6px; width: 220px; outline: none;
+  }
+  button, label.file-btn {
+    background: rgba(255, 255, 255, 0.14); color: #fff; border: none;
+    padding: 6px 12px; border-radius: 6px; cursor: pointer; font-size: 13px;
+    transition: background 0.2s;
+  }
+  button:hover, label.file-btn:hover { background: rgba(255, 255, 255, 0.26); }
+  input[type="file"] { display: none; }
+
+  /* Floating toggle button when top bar is hidden */
+  #toggle-ui {
+    position: fixed; top: 16px; right: 16px; z-index: 25;
+    background: rgba(15, 18, 28, 0.55); backdrop-filter: blur(8px);
+    font-family: system-ui, sans-serif; font-size: 12px;
+  }
+
+  /* Full-screen click/tap zone for advancing lines */
+  #reader-stage {
+    position: fixed; inset: 0; z-index: 10;
+    display: flex; flex-direction: column; justify-content: center; align-items: center;
+    padding: 70px 24px; cursor: pointer; user-select: none;
+    box-sizing: border-box;
+  }
+
+  /* Line container - completely transparent */
+  #line-card {
+    max-width: min(1050px, 92vw);
+    width: 100%;
+    text-align: center;
+    background: transparent;
+    padding: 12px 20px;
+    max-height: calc(100vh - 150px);
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 119, 214, 0.3) transparent;
+    transition: opacity 0.25s ease, transform 0.25s ease;
+  }
+  #line-card::-webkit-scrollbar {
+    width: 6px;
+  }
+  #line-card::-webkit-scrollbar-thumb {
+    background: rgba(255, 119, 214, 0.3);
+    border-radius: 4px;
+  }
+
+  #line-text {
+    font-family: 'Comic Sans MS', 'Comic Sans', cursive, sans-serif;
+    color: #ff77d6;
+    font-size: clamp(1.2rem, 2.2vw, 1.85rem);
+    line-height: 1.5;
+    letter-spacing: 0.02em;
+    word-break: break-word;
+    overflow-wrap: break-word;
+    text-shadow: 0 0 12px rgba(255, 119, 214, 0.5), 0 2px 16px rgba(0, 0, 0, 0.95), 0 0 24px rgba(0, 0, 0, 0.85);
+  }
+  #progress {
+    margin-top: 16px; font-family: 'Comic Sans MS', 'Comic Sans', cursive, sans-serif;
+    font-size: 13px; color: rgba(255, 185, 235, 0.85);
+    text-shadow: 0 1px 8px rgba(0, 0, 0, 0.9);
+    cursor: pointer;
+    transition: all 0.2s ease;
+    display: inline-block;
+  }
+  #progress:hover {
+    color: #ffffff;
+    text-shadow: 0 0 10px #ff77d6, 0 1px 8px rgba(0, 0, 0, 0.9);
+  }
+
+  /* Toast Notification */
+  #toast {
+    position: fixed; top: 72px; left: 50%; transform: translateX(-50%);
+    background: rgba(18, 14, 28, 0.88); backdrop-filter: blur(12px);
+    border: 1px solid rgba(255, 119, 214, 0.5); color: #ffbbf0;
+    padding: 9px 20px; border-radius: 20px; font-size: 13px;
+    font-family: 'Comic Sans MS', cursive, sans-serif;
+    box-shadow: 0 6px 24px rgba(0,0,0,0.6);
+    z-index: 100; opacity: 0; pointer-events: none;
+    transition: opacity 0.3s ease, transform 0.3s ease;
+    transform: translateX(-50%) translateY(-6px);
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  /* Auto-pacer subtle visual progress bar */
+  #auto-progress-bar {
+    width: 150px; height: 3px; background: rgba(255, 255, 255, 0.15);
+    border-radius: 3px; margin: 10px auto 0 auto; overflow: hidden; display: none;
+  }
+  #auto-progress-fill {
+    width: 0%; height: 100%; background: #ff77d6;
+    box-shadow: 0 0 8px #ff77d6;
+  }
+
+  /* Bottom subtle navigation bar */
+  #nav-bar {
+    position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+    z-index: 20; display: flex; gap: 10px; align-items: center;
+    font-family: system-ui, sans-serif;
+  }
+</style>
+</head>
+<body>
+
+  <!-- Floating Toast Notification -->
+  <div id="toast"></div>
+
+  <!-- Background Video Layer -->
+  <div id="video-bg"><div id="player"></div></div>
+
+  <!-- Collapsible Setup Bar -->
+  <div id="controls">
+    <input type="text" id="yt-url" value="https://www.youtube.com/watch?v=Ay4JS8UQHfs" placeholder="Paste YouTube URL...">
+    <button onclick="loadVideoFromInput()">Load Video</button>
+    <label class="file-btn">
+      Upload Book (.txt, .pdf)
+      <input type="file" id="file-input" accept=".txt,.pdf">
+    </label>
+    <button id="sound-btn" onclick="toggleMute()">Unmute Video</button>
+  </div>
+
+  <button id="toggle-ui" onclick="toggleControls()">Hide Bar</button>
+
+  <!-- Main Line-by-Line Overlay -->
+  <div id="reader-stage" onclick="nextLine()">
+    <div id="line-card">
+      <div id="line-text">Rain tapped softly against the windowpane while the city lights blurred into neon ribbons below.</div>
+      <div id="progress" title="Click to jump to a specific line number" onclick="event.stopPropagation(); promptGoToLine();">Line 1 of 4 • Click to jump</div>
+      <div id="auto-progress-bar"><div id="auto-progress-fill"></div></div>
+    </div>
+  </div>
+
+  <!-- Bottom Quick Controls -->
+  <div id="nav-bar">
+    <button onclick="event.stopPropagation(); prevLine()">← Prev</button>
+    <button id="auto-btn" onclick="event.stopPropagation(); toggleAuto()" title="Toggle Smart Auto-Reading">Auto: Off</button>
+    <button id="pace-btn" onclick="event.stopPropagation(); cyclePace()" title="Click to switch reading speed (Normal, Relaxed, Fast)">Pace: Normal</button>
+    <button onclick="event.stopPropagation(); nextLine()">Next →</button>
+
+    <div style="display: inline-flex; align-items: center; gap: 5px; margin-left: 6px;" onclick="event.stopPropagation()">
+      <input type="number" id="goto-input" placeholder="Line #" min="1" style="width: 65px; padding: 5px 8px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.25); background: rgba(0,0,0,0.35); color: #fff; font-size: 12px; font-family: sans-serif; outline: none;" onkeydown="if(event.key==='Enter') goToLineFromInput()">
+      <button onclick="goToLineFromInput()">Go</button>
+      <button title="Save current line number to bookmark" onclick="manualBookmark()">🔖 Save</button>
+    </div>
+  </div>
+
+<script>
+  let player;
+  let lines = [
+    "Rain tapped softly against the windowpane while the city lights blurred into neon ribbons below.",
+    "You do not need to rush through a book to understand it; one sentence at a time is enough.",
+    "Upload any plain-text book using the top bar, unmute the background rain, and hide the controls.",
+    "Every tap or spacebar press brings forward the next single thought."
+  ];
+  let currentIndex = 0;
+
+  // Load YouTube IFrame API
+  const tag = document.createElement('script');
+  tag.src = "https://www.youtube.com/iframe_api";
+  document.head.appendChild(tag);
+
+  function extractVideoID(url) {
+    const match = url.match(/(?:youtu\.be\/|youtube\.com\/(?:watch\?v=|embed\/|shorts\/))([^&?\s]+)/);
+    return match ? match[1] : url.trim();
+  }
+
+  function onYouTubeIframeAPIReady() {
+    const initialId = extractVideoID(document.getElementById('yt-url').value);
+    player = new YT.Player('player', {
+      videoId: initialId,
+      playerVars: {
+        autoplay: 1,
+        mute: 1, // Browsers require muted autoplay; click "Unmute Video" once loaded
+        controls: 0,
+        loop: 1,
+        playlist: initialId,
+        playsinline: 1,
+        modestbranding: 1,
+        rel: 0
+      },
+      events: {
+        onReady: (e) => e.target.playVideo()
+      }
+    });
+  }
+
+  function loadVideoFromInput() {
+    const id = extractVideoID(document.getElementById('yt-url').value);
+    if (player && id) {
+      player.loadPlaylist({ playlist: [id] });
+      player.setLoop(true);
+    }
+  }
+
+  function toggleMute() {
+    if (!player) return;
+    const btn = document.getElementById('sound-btn');
+    if (player.isMuted()) {
+      player.unMute();
+      player.setVolume(80);
+      btn.textContent = "Mute Video";
+    } else {
+      player.mute();
+      btn.textContent = "Unmute Video";
+    }
+  }
+
+  // Smart chunker: splits text into digestible lines that fit comfortably on screen
+  function splitIntoReadableLines(rawText) {
+    const cleanText = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    const rawSentences = cleanText.match(/[^.!?\n]+[.!?]+["'”’]?|[^.!?\n]+/g) || [cleanText];
+    const result = [];
+
+    for (let sentence of rawSentences) {
+      sentence = sentence.replace(/\s+/g, ' ').trim();
+      if (!sentence) continue;
+
+      // If a sentence is reasonably sized, keep intact
+      if (sentence.length <= 220) {
+        result.push(sentence);
+      } else {
+        // Split longer blocks by semicolons, colons, or dashes
+        const clauses = sentence.split(/(?<=[;:]|\s[—–-]\s)\s+/);
+        for (let clause of clauses) {
+          clause = clause.trim();
+          if (!clause) continue;
+          if (clause.length <= 220) {
+            result.push(clause);
+          } else {
+            // Further partition by word limit so no line ever overflows
+            const words = clause.split(' ');
+            let chunk = '';
+            for (const word of words) {
+              if ((chunk + ' ' + word).trim().length > 180) {
+                if (chunk) result.push(chunk.trim());
+                chunk = word;
+              } else {
+                chunk += (chunk ? ' ' : '') + word;
+              }
+            }
+            if (chunk.trim()) {
+              result.push(chunk.trim());
+            }
+          }
+        }
+      }
+    }
+    return result.length > 0 ? result : [rawText];
+  }
+
+  // Toast notifications
+  let toastTimer = null;
+  function showToast(msg) {
+    const toast = document.getElementById('toast');
+    if (!toast) return;
+    toast.textContent = msg;
+    toast.classList.add('show');
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toast.classList.remove('show');
+    }, 2500);
+  }
+
+  // Reading progress and bookmark state
+  let currentBookKey = 'default_book';
+  let currentBookName = 'Sample Lines';
+
+  function saveProgress() {
+    try {
+      localStorage.setItem(`reader_pos_${currentBookKey}`, currentIndex);
+      localStorage.setItem('reader_last_book_key', currentBookKey);
+      localStorage.setItem('reader_last_book_name', currentBookName);
+    } catch (e) {
+      console.warn("Storage save error", e);
+    }
+  }
+
+  function manualBookmark() {
+    saveProgress();
+    showToast(`🔖 Saved at Line ${currentIndex + 1} of ${lines.length}`);
+  }
+
+  function goToLine(targetLine) {
+    const lineNum = parseInt(targetLine, 10);
+    if (isNaN(lineNum) || lineNum < 1 || lineNum > lines.length) {
+      showToast(`Please enter a valid line between 1 and ${lines.length}`);
+      return false;
+    }
+    currentIndex = lineNum - 1;
+    renderLine();
+    saveProgress();
+    showToast(`Jumped to Line ${lineNum}`);
+    return true;
+  }
+
+  function goToLineFromInput() {
+    const input = document.getElementById('goto-input');
+    if (!input) return;
+    if (goToLine(input.value)) {
+      input.value = '';
+      input.blur();
+    }
+  }
+
+  function promptGoToLine() {
+    const val = prompt(`Jump to line number (1 to ${lines.length}):`, currentIndex + 1);
+    if (val !== null && val.trim() !== '') {
+      goToLine(val.trim());
+    }
+  }
+
+  // Process raw text into clean line-by-line sentences
+  function loadParsedText(rawText, fileName) {
+    const parsed = splitIntoReadableLines(rawText);
+    if (parsed && parsed.length) {
+      lines = parsed;
+      if (fileName) {
+        currentBookName = fileName;
+        currentBookKey = encodeURIComponent(fileName).replace(/[^a-zA-Z0-9_]/g, '_');
+      }
+
+      // Cache book lines in localStorage when possible
+      try {
+        localStorage.setItem(`reader_cache_${currentBookKey}`, JSON.stringify(lines));
+      } catch (e) {
+        console.warn("Book is too large for full caching in localStorage.");
+      }
+
+      // Check if this book has saved line progress
+      const savedPos = parseInt(localStorage.getItem(`reader_pos_${currentBookKey}`), 10);
+      if (!isNaN(savedPos) && savedPos >= 0 && savedPos < lines.length) {
+        currentIndex = savedPos;
+        renderLine();
+        showToast(`Resumed "${currentBookName}" at Line ${currentIndex + 1}`);
+      } else {
+        currentIndex = 0;
+        renderLine();
+        showToast(`Loaded "${currentBookName}" (${lines.length} lines)`);
+      }
+      saveProgress();
+    }
+  }
+
+  // Extract text from PDF using PDF.js
+  async function parsePDF(file) {
+    const arrayBuffer = await file.arrayBuffer();
+    const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+    let fullText = "";
+    for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+      const page = await pdf.getPage(pageNum);
+      const content = await page.getTextContent();
+      const pageStrings = content.items.map(item => item.str);
+      fullText += pageStrings.join(" ") + " ";
+    }
+    return fullText;
+  }
+
+  // Handle both .txt and .pdf uploads
+  document.getElementById('file-input').addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+
+    if (file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf') {
+      const prevProgress = document.getElementById('progress').textContent;
+      document.getElementById('progress').textContent = "Extracting text from PDF...";
+      try {
+        const text = await parsePDF(file);
+        loadParsedText(text, file.name);
+      } catch (err) {
+        console.error("PDF parse error:", err);
+        document.getElementById('progress').textContent = prevProgress;
+        alert("Failed to read PDF. Ensure it contains selectable text.");
+      }
+    } else {
+      const reader = new FileReader();
+      reader.onload = (ev) => loadParsedText(ev.target.result, file.name);
+      reader.readAsText(file);
+    }
+  });
+
+  // Dynamically calculate and scale font size to guarantee text fits on screen
+  function autoFitText() {
+    const textEl = document.getElementById('line-text');
+    const stage = document.getElementById('reader-stage');
+    if (!textEl || !stage) return;
+
+    const maxHeight = Math.max(stage.clientHeight - 160, 180);
+    const textLength = textEl.textContent.length;
+
+    // Pick a starting font size based on line length
+    let fontSize = 32;
+    if (textLength > 350) fontSize = 18;
+    else if (textLength > 220) fontSize = 21;
+    else if (textLength > 140) fontSize = 25;
+    else if (textLength > 80) fontSize = 28;
+
+    if (window.innerWidth < 768) {
+      fontSize = Math.min(fontSize, 20);
+    }
+
+    textEl.style.fontSize = `${fontSize}px`;
+
+    // Actively scale down until line-text fits vertically within the viewport
+    while (textEl.scrollHeight > maxHeight && fontSize > 13) {
+      fontSize -= 1;
+      textEl.style.fontSize = `${fontSize}px`;
+    }
+  }
+
+  function renderLine() {
+    const card = document.getElementById('line-card');
+    card.style.opacity = 0;
+    card.style.transform = 'translateY(4px)';
+    setTimeout(() => {
+      document.getElementById('line-text').textContent = lines[currentIndex];
+      document.getElementById('progress').textContent = `Line ${currentIndex + 1} of ${lines.length} • Click to jump`;
+      autoFitText();
+      card.style.opacity = 1;
+      card.style.transform = 'translateY(0)';
+      saveProgress();
+      if (isAutoActive) {
+        scheduleAutoAdvance();
+      }
+    }, 140);
+  }
+
+  window.addEventListener('resize', autoFitText);
+
+  function nextLine() {
+    if (currentIndex < lines.length - 1) {
+      currentIndex++;
+      renderLine();
+    } else if (isAutoActive) {
+      isAutoActive = false;
+      scheduleAutoAdvance();
+    }
+  }
+
+  function prevLine() {
+    if (currentIndex > 0) {
+      currentIndex--;
+      renderLine();
+    }
+  }
+
+  let isAutoActive = false;
+  let autoTimer = null;
+  let readingPaceMode = 'normal'; // 'relaxed', 'normal', 'fast'
+  const paceMultipliers = {
+    relaxed: 1.35,
+    normal: 1.0,
+    fast: 0.75
+  };
+
+  // Smart Adaptive Timing: Calculates reading delay based on word count & punctuation
+  function calculateReadingDelayMs(text) {
+    if (!text) return 3000;
+    const words = text.trim().split(/\s+/).filter(Boolean).length;
+    // Base pause for cognition and smooth transition (1.5s)
+    const baseDelayMs = 1500;
+    // Average reading pace: ~220 words per minute ≈ 270ms per word
+    const msPerWord = 270;
+    // Extra pause for punctuation (commas, colons, semicolons, dashes)
+    const punctuationMatches = text.match(/[,;—–:\-]/g);
+    const punctuationBonus = (punctuationMatches ? punctuationMatches.length : 0) * 200;
+
+    let totalMs = (baseDelayMs + (words * msPerWord) + punctuationBonus) * (paceMultipliers[readingPaceMode] || 1.0);
+    // Safe bounds: minimum 2.5s (for 1-3 word lines), max 18s (for very long sentences)
+    return Math.round(Math.min(Math.max(totalMs, 2500), 18000));
+  }
+
+  function scheduleAutoAdvance() {
+    if (autoTimer) {
+      clearTimeout(autoTimer);
+      autoTimer = null;
+    }
+
+    const progressBar = document.getElementById('auto-progress-bar');
+    const progressFill = document.getElementById('auto-progress-fill');
+    const btn = document.getElementById('auto-btn');
+
+    if (!isAutoActive) {
+      if (progressBar) progressBar.style.display = 'none';
+      if (btn) btn.textContent = 'Auto: Off';
+      return;
+    }
+
+    if (currentIndex >= lines.length - 1) {
+      isAutoActive = false;
+      if (progressBar) progressBar.style.display = 'none';
+      if (btn) btn.textContent = 'Auto: Done';
+      showToast('🎉 Finished reading book!');
+      return;
+    }
+
+    const currentText = lines[currentIndex] || '';
+    const delay = calculateReadingDelayMs(currentText);
+    const seconds = (delay / 1000).toFixed(1);
+
+    if (btn) {
+      btn.textContent = `Auto: ~${seconds}s`;
+    }
+
+    if (progressBar && progressFill) {
+      progressBar.style.display = 'block';
+      progressFill.style.transition = 'none';
+      progressFill.style.width = '0%';
+      void progressFill.offsetWidth; // Force DOM reflow to restart CSS transition
+      progressFill.style.transition = `width ${delay}ms linear`;
+      progressFill.style.width = '100%';
+    }
+
+    autoTimer = setTimeout(() => {
+      nextLine();
+    }, delay);
+  }
+
+  function toggleAuto() {
+    isAutoActive = !isAutoActive;
+    if (isAutoActive) {
+      scheduleAutoAdvance();
+      showToast(`Smart Auto-Pacer ON (${readingPaceMode.toUpperCase()})`);
+    } else {
+      if (autoTimer) clearTimeout(autoTimer);
+      autoTimer = null;
+      const progressBar = document.getElementById('auto-progress-bar');
+      if (progressBar) progressBar.style.display = 'none';
+      const btn = document.getElementById('auto-btn');
+      if (btn) btn.textContent = 'Auto: Off';
+      showToast('Auto-Pacer OFF');
+    }
+  }
+
+  function cyclePace() {
+    const modes = ['normal', 'relaxed', 'fast'];
+    const nextIdx = (modes.indexOf(readingPaceMode) + 1) % modes.length;
+    readingPaceMode = modes[nextIdx];
+    const paceBtn = document.getElementById('pace-btn');
+    if (paceBtn) {
+      paceBtn.textContent = `Pace: ${readingPaceMode.charAt(0).toUpperCase() + readingPaceMode.slice(1)}`;
+    }
+    showToast(`Pace set to ${readingPaceMode.toUpperCase()}`);
+    if (isAutoActive) {
+      scheduleAutoAdvance();
+    }
+  }
+
+  function toggleControls() {
+    const bar = document.getElementById('controls');
+    const btn = document.getElementById('toggle-ui');
+    bar.classList.toggle('hidden');
+    btn.textContent = bar.classList.contains('hidden') ? 'Show Bar' : 'Hide Bar';
+  }
+
+  // Keyboard navigation
+  document.addEventListener('keydown', (e) => {
+    if (document.activeElement.tagName === 'INPUT') return;
+    if (e.code === 'Space' || e.code === 'ArrowRight') {
+      e.preventDefault();
+      nextLine();
+    } else if (e.code === 'ArrowLeft') {
+      e.preventDefault();
+      prevLine();
+    }
+  });
+
+  // Restore previous reading session if available, otherwise show initial defaults
+  function tryRestoreSavedSession() {
+    try {
+      const lastKey = localStorage.getItem('reader_last_book_key');
+      const lastName = localStorage.getItem('reader_last_book_name');
+      if (lastKey) {
+        const cachedLinesJson = localStorage.getItem(`reader_cache_${lastKey}`);
+        if (cachedLinesJson) {
+          const cachedLines = JSON.parse(cachedLinesJson);
+          if (Array.isArray(cachedLines) && cachedLines.length > 0) {
+            lines = cachedLines;
+            currentBookKey = lastKey;
+            if (lastName) currentBookName = lastName;
+            const savedPos = parseInt(localStorage.getItem(`reader_pos_${currentBookKey}`), 10);
+            if (!isNaN(savedPos) && savedPos >= 0 && savedPos < lines.length) {
+              currentIndex = savedPos;
+            }
+            renderLine();
+            showToast(`Resumed "${currentBookName}" at Line ${currentIndex + 1}`);
+            return true;
+          }
+        }
+      }
+    } catch (e) {
+      console.warn("Session restore error", e);
+    }
+    return false;
+  }
+
+  if (!tryRestoreSavedSession()) {
+    renderLine();
+  }
+</script>
+</body>
+</html>
